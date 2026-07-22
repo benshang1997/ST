@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1.0"><title>后宫模拟器·状态栏</title></head>
+<body>
+<style>
+:root{--bg:#1a1a2e;--bg2:#16213e;--bg3:#0f3460;--text:#e0e0e0;--muted:#8892b0;--accent:#e94560;--good:#6bb77b;--warn:#e8845c;--danger:#c44b6b;--pink:#e98baf;--gold:#f0c060}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font:13px/1.5 'Segoe UI',system-ui,sans-serif;color:var(--text);background:var(--bg);padding:8px;max-width:900px;margin:0 auto;overflow:hidden}
+h2{font-size:15px;margin-bottom:10px;color:var(--accent);border-bottom:1px solid var(--bg3);padding-bottom:4px}
+.tab-bar{display:flex;gap:4px;margin-bottom:10px;overflow-x:auto;padding-bottom:4px}
+.tab{padding:6px 14px;border-radius:6px 6px 0 0;background:var(--bg2);border:none;color:var(--muted);cursor:pointer;font-size:12px;white-space:nowrap;transition:all .2s}
+.tab.active{background:var(--accent);color:#fff}
+.pnl{display:none;padding:8px;background:var(--bg2);border-radius:0 8px 8px 8px;min-height:200px}
+.pnl.active{display:block}
+.card{display:flex;flex-wrap:wrap;gap:8px}
+.tile{flex:1 1 160px;min-width:150px;background:var(--bg3);border-radius:8px;padding:10px;position:relative}
+.tile-name{font-weight:700;font-size:14px;margin-bottom:6px}
+.tile.defense-完好{border-left:3px solid var(--good)}
+.tile.defense-裂痕{border-left:3px solid var(--warn)}
+.tile.defense-崩塌{border-left:3px solid var(--danger)}
+.tile.defense-重组{border-left:3px solid var(--gold)}
+.tile.defense-归属{border-left:3px solid var(--accent)}
+.bar-row{display:flex;align-items:center;gap:6px;margin-bottom:3px;font-size:11px}
+.bar-row .lbl{width:36px;color:var(--muted);text-align:right;flex-shrink:0}
+.bar-row .val{width:32px;text-align:right;font-weight:600;flex-shrink:0;font-size:11px}
+.bar-outer{flex:1;height:8px;border-radius:4px;background:rgba(255,255,255,.1);overflow:hidden}
+.bar-inner{height:100%;border-radius:4px;transition:width .6s}
+.bar-aff{background:linear-gradient(90deg,#f08,#e94560)}
+.bar-trust{background:linear-gradient(90deg,#667eea,#764ba2)}
+.bar-acc{background:linear-gradient(90deg,#6bb77b,#43aa8b)}
+.bar-tol{background:linear-gradient(90deg,#f0c060,#e8845c)}
+.bar-svc{background:linear-gradient(90deg,#8b7aa1,#6c5ce7)}
+.treasure-tags{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px}
+.treasure-tags span{padding:1px 6px;border-radius:3px;font-size:10px;background:var(--bg);color:var(--muted)}
+.treasure-tags .unlocked{background:var(--accent);color:#fff}
+.svc-badges{margin-top:4px;font-size:10px;color:var(--gold)}
+.info-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px}
+.info-item{display:flex;justify-content:space-between;padding:4px 8px;background:var(--bg3);border-radius:4px;font-size:11px}
+.info-item .lbl{color:var(--muted)}
+.info-item .val{font-weight:600}
+.mentor-row{display:flex;align-items:center;gap:6px;padding:6px 8px;margin-bottom:4px;background:var(--bg3);border-radius:6px;font-size:12px}
+.mentor-row .arrow{color:var(--accent);font-weight:700}
+.mentor-row .phase{font-size:10px;padding:1px 6px;border-radius:3px;margin-left:auto;background:var(--bg);color:var(--muted)}
+.leader-row{display:flex;justify-content:space-between;padding:4px 8px;margin-bottom:3px;background:var(--bg3);border-radius:4px;font-size:11px}
+.leader-row .rank{font-weight:700;color:var(--accent);width:20px}
+.evt-item{padding:4px 8px;margin-bottom:3px;background:var(--bg3);border-radius:4px;font-size:11px;border-left:2px solid var(--muted)}
+.evt-item.milestone{border-left-color:var(--accent)}
+.evt-item .date{color:var(--muted);margin-right:6px}
+.empty{color:var(--muted);font-style:italic;padding:20px;text-align:center}
+.refresh-btn{padding:4px 12px;border-radius:4px;border:1px solid var(--bg3);background:var(--bg2);color:var(--text);cursor:pointer;font-size:11px;margin-bottom:8px}
+.refresh-btn:hover{background:var(--accent);color:#fff}
+</style>
+
+<div class="tab-bar" id="tabs"></div>
+<div id="panels"></div>
+
+<script>
+var stat = {};
+var npcs = {};
+var REFRESH_MS = 2000;
+var intervalId;
+
+function clamp(v,lo,hi){return Math.min(Math.max(v||0,lo),hi)}
+function pct(v,max){return clamp(Math.round((v||0)/max*100),0,100)}
+
+// 安全获取变量：跨域 iframe 兼容
+function safeGetVariables(){
+  try{
+    if(window.parent && window.parent.Mvu){
+      var v = window.parent.Mvu.getMvuData({type:'message',message_id:'latest'});
+      if(v) return v;
+    }
+  }catch(e){}
+  try{
+    if(window.parent && window.parent.getVariables){
+      var g = window.parent.getVariables({type:'message',message_id:'latest'});
+      if(g && g.stat_data) return g.stat_data;
+    }
+  }catch(e){}
+  // 兜底：从 URL hash 读取（父页可用 postMessage 发送）
+  try{
+    var hash = window.location.hash.slice(1);
+    if(hash){ return JSON.parse(decodeURIComponent(hash)); }
+  }catch(e){}
+  return null;
+}
+
+function dimBar(label,val,cls){return'<div class="bar-row"><span class="lbl">'+label+'</span><div class="bar-outer"><div class="bar-inner '+cls+'" style="width:'+pct(val,200)+'%"></div></div><span class="val">'+(val||0)+'</span></div>'}
+
+function svcFlags(npc){var f=(npc.service||{}).flags||{};var a=[];if(f.daily_life)a.push('生活照料');if(f.toilet)a.push('如厕侍奉');if(f.full_maid)a.push('全时女仆');if(f.mutual)a.push('互相侍奉');return a.length?a.join('+'):'未激活'}
+
+function treasureTags(npc){var t=npc.treasure||{};var s='';var stages=[{k:'L0_saliva',n:'口水'},{k:'L1_semen',n:'精液'},{k:'L2_urine',n:'尿液'},{k:'L3_scat',n:'粪便'},{k:'L4_creative',n:'创造'}];for(var i=0;i<stages.length;i++){var st=stages[i];var d=t[st.k]||{};s+='<span class="'+(d.unlocked?'unlocked':'')+'">'+st.n+(d.unlocked?'('+(d.preference||0)+')':'')+'</span>'}return s}
+
+function defenseClass(npc){return'defense-'+((npc._defense_state)||'完好')}
+
+function readData(){
+  var data = safeGetVariables();
+  if(data){
+    stat = data;
+    npcs = data.npcs || {};
+    renderAll();
+  }
+}
+
+function renderAll(){renderOv();renderDims();renderDetails();renderLeader();renderMentor();renderEvents()}
+
+function renderTabs(){var tabs=['ov','dim','detail','leader','mentor','events'];var labels=['总览','四维','详情','积分榜','师徒','事件'];var h='';for(var i=0;i<tabs.length;i++){h+='<button id="t-'+tabs[i]+'" class="tab'+(i===0?' active':'')+'" onclick="switchTab(\''+tabs[i]+'\')">'+labels[i]+'</button>'}document.getElementById('tabs').innerHTML=h}
+
+function switchTab(id){document.querySelectorAll('.tab').forEach(function(t){t.classList.remove('active')});document.querySelectorAll('.pnl').forEach(function(p){p.classList.remove('active')});document.getElementById('t-'+id).classList.add('active');document.getElementById('p-'+id).classList.add('active')}
+
+function renderOv(){
+  var h='<div class="card">';
+  for(var uid in npcs){var n=npcs[uid];var m=n.meta||{};var f=n.flags||{};var s=n.service||{};
+    h+='<div class="tile '+defenseClass(n)+'"><div class="tile-name">'+(m.name||uid)+'</div>';
+    h+='<div style="font-size:10px;color:var(--muted);margin-bottom:4px">'+(m.harem_role||m.identity||'')+'</div>';
+    h+=dimBar('好感',n.stats.affection,'bar-aff');
+    h+=dimBar('信任',n.stats.trust,'bar-trust');
+    h+=dimBar('接受',n.stats.harem_acceptance,'bar-acc');
+    h+=dimBar('承受',n.stats.treasure_tolerance,'bar-tol');
+    h+='<div class="treasure-tags">'+treasureTags(n)+'</div>';
+    h+='<div class="svc-badges">服务: '+svcFlags(n)+'</div>';
+    if(f.in_harem)h+='<div style="font-size:10px;color:var(--accent);margin-top:2px">已入宫</div>';
+    if(f.red_line_protected)h+='<div style="font-size:10px;color:var(--danger);margin-top:2px">红线保护</div>';
+    h+='</div>';
+  }
+  h+='</div>';
+  var time=stat.time||{};var fin=stat.finance||{};var phase=stat.phase||{};var mtg=stat.meeting||{};
+  h+='<div class="info-grid" style="margin-top:8px">';
+  h+='<div class="info-item"><span class="lbl">阶段</span><span class="val">'+(phase.current||'P1')+'</span></div>';
+  h+='<div class="info-item"><span class="lbl">Day</span><span class="val">'+(time.day||1)+' / '+(time.period||'')+'</span></div>';
+  h+='<div class="info-item"><span class="lbl">行动点</span><span class="val">'+(time.action_points||0)+'/'+(time.max_action_points||4)+'</span></div>';
+  h+='<div class="info-item"><span class="lbl">存款</span><span class="val">'+(fin.savings||0)+'万</span></div>';
+  h+='<div class="info-item"><span class="lbl">下次会议</span><span class="val">Day '+(mtg.next_meeting_day||7)+'</span></div>';
+  h+='<div class="info-item"><span class="lbl">冷静期</span><span class="val">'+(mtg.cooldown_active?'是':'否')+'</span></div>';
+  h+='</div>';
+  document.getElementById('p-ov').innerHTML=h;
+}
+
+function renderDims(){
+  var h='<div class="card">';
+  for(var uid in npcs){var n=npcs[uid];var m=n.meta||{};
+    h+='<div class="tile '+defenseClass(n)+'"><div class="tile-name">'+(m.name||uid)+'</div>';
+    h+=dimBar('好感',n.stats.affection,'bar-aff');
+    h+=dimBar('信任',n.stats.trust,'bar-trust');
+    h+=dimBar('接受',n.stats.harem_acceptance,'bar-acc');
+    h+=dimBar('承受',n.stats.treasure_tolerance,'bar-tol');
+    h+=dimBar('积分',n.service.service_score,'bar-svc');
+    h+='<div style="font-size:10px;color:var(--muted);margin-top:2px">防线: '+((n._defense_state)||'---')+'</div>';
+    h+='</div>';
+  }
+  h+='</div>';
+  document.getElementById('p-dim').innerHTML=h;
+}
+
+function renderDetails(){
+  var h='';
+  for(var uid in npcs){var n=npcs[uid];var m=n.meta||{};var f=n.flags||{};var p=n.physiology||{};
+    h+='<details style="margin-bottom:6px;background:var(--bg3);border-radius:8px;padding:8px"><summary style="cursor:pointer;font-weight:700;font-size:13px">'+(m.name||uid)+' <span style="color:var(--muted);font-size:11px">'+(m.identity||'')+'</span></summary>';
+    h+='<div class="info-grid"><div class="info-item"><span class="lbl">年龄/身高/体重</span><span class="val">'+(m.age||'')+'岁 / '+(p.body_description||'---')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">胸</span><span class="val">'+(p.breast_type||'')+' '+(p.breast_cup||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">体液味</span><span class="val">'+(p.fluid_taste||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">高潮阈值</span><span class="val">'+(p.orgasm_threshold||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">潮吹倾向</span><span class="val">'+(p.squirting_tendency||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">全身敏感</span><span class="val">'+(p.full_body_sensitivity||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">宝物偏好</span><span class="val">'+(m.treasure_preference_summary||'')+'</span></div>';
+    h+='<div class="info-item"><span class="lbl">引导路径</span><span class="val">'+(m.unlock_path_summary||'')+'</span></div>';
+    if(f.first_sex_date)h+='<div class="info-item"><span class="lbl">首次性行为</span><span class="val">'+f.first_sex_date+'</span></div>';
+    if(f.first_oral_date)h+='<div class="info-item"><span class="lbl">首次口交</span><span class="val">'+f.first_oral_date+'</span></div>';
+    if(f.first_anal_date)h+='<div class="info-item"><span class="lbl">首次肛交/毒龙</span><span class="val">'+f.first_anal_date+'</span></div>';
+    h+='</div></details>';
+  }
+  document.getElementById('p-detail').innerHTML=h||'<div class="empty">数据加载中...</div>';
+}
+
+function renderLeader(){
+  var lb=(stat.shared||{}).leaderboard||{};
+  var total=lb.total||{};
+  var sorted=Object.entries(total).sort(function(a,b){return (b[1]||0)-(a[1]||0)});
+  var h='';
+  for(var i=0;i<sorted.length;i++){
+    var uid=sorted[i][0];var score=sorted[i][1];
+    var name=((npcs[uid]||{}).meta||{}).name||uid;
+    h+='<div class="leader-row"><span class="rank">#'+(i+1)+'</span><span>'+name+'</span><span style="font-weight:600">'+score+' 积分</span></div>';
+  }
+  var pool=(stat.shared||{}).treasure_pool||{};
+  h+='<h2 style="margin-top:12px">宝物池</h2>';
+  h+='<div class="info-grid"><div class="info-item"><span class="lbl">库存</span><span class="val">'+(pool.storage||[]).length+' 项</span></div>';
+  h+='<div class="info-item"><span class="lbl">配方</span><span class="val">'+(pool.recipes||[]).length+' 种</span></div>';
+  h+='<div class="info-item"><span class="lbl">产品</span><span class="val">'+(pool.products||[]).length+' 件</span></div>';
+  h+='<div class="info-item"><span class="lbl">内裤持有</span><span class="val">'+((stat.shared||{}).current_underwear_holder||'无')+'</span></div></div>';
+  document.getElementById('p-leader').innerHTML=h;
+}
+
+function renderMentor(){
+  var pairs=(stat.service||{}).mentor_pairs||[];
+  var h='';
+  for(var i=0;i<pairs.length;i++){
+    var p=pairs[i];
+    var mName=((npcs[p.mentor_uid]||{}).meta||{}).name||p.mentor_uid;
+    var aName=((npcs[p.apprentice_uid]||{}).meta||{}).name||p.apprentice_uid;
+    h+='<div class="mentor-row"><span style="font-weight:700">'+mName+'</span> <span class="arrow">→</span> <span>'+aName+'</span><span class="phase">'+p.phase+'</span></div>';
+  }
+  document.getElementById('p-mentor').innerHTML=h||'<div class="empty">暂无师徒记录</div>';
+}
+
+function renderEvents(){
+  var h='<select id="evt-filter" onchange="renderEvents()" style="margin-bottom:8px;padding:4px 8px;border-radius:4px;border:1px solid var(--bg3);background:var(--bg2);color:var(--text);font-size:11px"><option value="">全部NPC</option>';
+  for(var uid in npcs){var m=(npcs[uid]||{}).meta||{};h+='<option value="'+uid+'">'+m.name+'</option>'}
+  h+='</select>';
+  var sel=document.getElementById('evt-filter');var filterUid=sel?sel.value:'';
+  for(var uid in npcs){
+    if(filterUid&&uid!==filterUid)continue;
+    var n=npcs[uid];var m=n.meta||{};
+    var hist=n.history||[];
+    for(var i=Math.max(0,hist.length-8);i<hist.length;i++){
+      var ev=hist[i];
+      h+='<div class="evt-item'+(ev.milestone?' milestone':'')+'"><span class="date">'+(m.name||uid)+' · '+ev.date+'</span> '+ev.event+'</div>';
+    }
+  }
+  document.getElementById('p-events').innerHTML=h||'<div class="empty">暂无事件记录</div>';
+}
+
+function init(){
+  // 先创建面板容器，再渲染Tab（switchTab需要面板已存在）
+  var panels='';
+  var ids=['ov','dim','detail','leader','mentor','events'];
+  for(var i=0;i<ids.length;i++){panels+='<div class="pnl'+(i===0?' active':'')+'" id="p-'+ids[i]+'"></div>'}
+  document.getElementById('panels').innerHTML='<button class="refresh-btn" onclick="readData()">刷新数据</button>'+panels;
+  renderTabs();
+  readData();
+  intervalId=setInterval(readData,REFRESH_MS);
+}
+
+window.addEventListener('load',function(){setTimeout(init,500)});
+window.addEventListener('pagehide',function(){if(intervalId)clearInterval(intervalId)});
+</script>
+</body>
+</html>
